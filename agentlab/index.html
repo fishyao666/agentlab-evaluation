@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentLab · 智能体执行轨迹回放与可靠性评测平台</title>
+<script src="/static/vue.global.prod.js"></script>
+<script src="/static/echarts.min.js"></script>
+<style>
+  :root{
+    --bg:#0a0e14; --sidebar:#0c1118; --panel:#131a23; --panel-2:#0f151d;
+    --border:#1f2a37; --border-strong:#2b3a4c; --text:#e8eef5; --muted:#8a97a6;
+    --faint:#5c6875; --accent:#3b82f6; --accent-2:#60a5fa; --ok:#22c55e;
+    --warn:#f59e0b; --danger:#ef4444; --purple:#a78bfa; --cyan:#22d3ee;
+    --radius:12px; --radius-sm:8px;
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 4px 16px rgba(0,0,0,.25);
+    --font:"Inter","Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{font-family:var(--font);background:var(--bg);color:var(--text);
+       font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:#24303e;border-radius:6px;border:2px solid var(--bg)}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  #app{display:flex;min-height:100vh}
+
+  /* ---------- 侧边栏 ---------- */
+  .sidebar{width:236px;flex-shrink:0;background:var(--sidebar);border-right:1px solid var(--border);
+           display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+  .brand{display:flex;align-items:center;gap:11px;padding:20px 20px 18px;border-bottom:1px solid var(--border)}
+  .brand .logo{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;
+               background:linear-gradient(135deg,var(--accent),var(--purple));color:#fff;font-weight:700;font-size:15px}
+  .brand .name{font-size:15px;font-weight:700;letter-spacing:.2px}
+  .brand .tag{font-size:11px;color:var(--faint);margin-top:1px}
+  .nav{padding:14px 10px;flex:1;overflow-y:auto}
+  .nav-item{display:flex;align-items:center;gap:11px;padding:9px 12px;margin:2px 0;border-radius:8px;
+            color:var(--muted);cursor:pointer;font-size:13.5px;transition:.15s;user-select:none}
+  .nav-item:hover{background:#141c26;color:var(--text)}
+  .nav-item.active{background:linear-gradient(90deg,rgba(59,130,246,.16),rgba(59,130,246,.04));color:var(--text)}
+  .nav-item .dot{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.45;flex-shrink:0}
+  .nav-item.active .dot{background:var(--accent-2);opacity:1;box-shadow:0 0 0 4px rgba(96,165,250,.15)}
+  .sidebar-foot{padding:14px 20px;border-top:1px solid var(--border);font-size:11px;color:var(--faint)}
+
+  /* ---------- 主区 ---------- */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .topbar{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;
+          padding:16px 28px;background:rgba(10,14,20,.85);backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
+  .topbar .title{font-size:17px;font-weight:700}
+  .topbar .crumb{font-size:12px;color:var(--faint);margin-top:2px}
+  .topbar .pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:20px;
+                border:1px solid var(--border);font-size:12px;color:var(--muted)}
+  .pill .live{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(34,197,94,.2)}
+  .content{padding:24px 28px 48px;max-width:1240px;width:100%}
+
+  /* ---------- 通用组件 ---------- */
+  .grid{display:grid;gap:16px}
+  .cols-3{grid-template-columns:repeat(3,1fr)}
+  .cols-2{grid-template-columns:repeat(2,1fr)}
+  .stat{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow)}
+  .stat .lbl{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px}
+  .stat .val{font-size:30px;font-weight:700;margin-top:8px;letter-spacing:-.5px}
+  .stat .sub{font-size:12px;color:var(--faint);margin-top:4px}
+  .panel{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+  .panel .hd{padding:16px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+  .panel .hd h3{margin:0;font-size:14px;font-weight:600}
+  .panel .bd{padding:20px}
+  .chart{width:100%;height:320px}
+
+  .tone-ok{color:var(--ok)} .tone-warn{color:var(--warn)} .tone-danger{color:var(--danger)}
+  .tone-accent{color:var(--accent-2)} .tone-purple{color:var(--purple)} .tone-cyan{color:var(--cyan)}
+
+  .badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:20px;
+         font-size:11px;font-weight:600;border:1px solid transparent}
+  .badge.ok{color:var(--ok);background:rgba(34,197,94,.12);border-color:rgba(34,197,94,.25)}
+  .badge.fail{color:var(--danger);background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.25)}
+  .badge.muted{color:var(--muted);background:rgba(138,151,166,.1);border-color:var(--border)}
+
+  .btn{display:inline-flex;align-items:center;gap:7px;padding:9px 16px;border-radius:var(--radius-sm);
+       border:1px solid var(--border-strong);background:var(--panel-2);color:var(--text);
+       font-size:13px;font-weight:500;cursor:pointer;transition:.15s;font-family:inherit}
+  .btn:hover{border-color:var(--accent);color:var(--accent-2)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{background:#2f74e0;color:#fff}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+  input,textarea,select{width:100%;background:var(--panel-2);border:1px solid var(--border-strong);
+         color:var(--text);border-radius:var(--radius-sm);padding:9px 11px;font-size:13px;font-family:inherit;outline:none}
+  input:focus,textarea:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,.15)}
+  textarea{min-height:120px;resize:vertical;font-family:ui-monospace,"Cascadia Code",monospace;font-size:12.5px}
+  .row{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+  .row .field{flex:1;min-width:160px;margin-bottom:0}
+
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:11px 14px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.4px}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover{background:rgba(255,255,255,.015)}
+
+  .empty{padding:44px 20px;text-align:center;color:var(--faint)}
+  .empty .big{font-size:26px;margin-bottom:8px;color:var(--muted)}
+  .progress{height:7px;border-radius:4px;background:var(--panel-2);overflow:hidden}
+  .progress > span{display:block;height:100%;border-radius:4px;transition:width .4s}
+  .kpi-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  .kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px dashed var(--border);font-size:13px}
+  .kv:last-child{border-bottom:none}
+  .kv .k{color:var(--muted)}
+  .mono{font-family:ui-monospace,"Cascadia Code",monospace}
+  .muted{color:var(--muted)} .faint{color:var(--faint)} .small{font-size:12px}
+  .mt{margin-top:16px} .mb{margin-bottom:16px}
+  .delta-up{color:var(--ok)} .delta-down{color:var(--danger)}
+
+  /* ---------- 轨迹回放时间线 ---------- */
+  .trace-table td{cursor:pointer}
+  tr.trace-selected{background:rgba(59,130,246,.08)}
+  .tl{position:relative;padding-left:26px;margin-top:4px}
+  .tl::before{content:'';position:absolute;left:9px;top:8px;bottom:8px;width:2px;background:var(--border-strong);border-radius:2px}
+  .tl-step{position:relative;padding:10px 0 10px 18px}
+  .tl-step:not(:last-child){border-bottom:1px dashed var(--border)}
+  .tl-dot{position:absolute;left:-25px;top:14px;width:12px;height:12px;border-radius:50%;
+          border:2px solid var(--panel);box-shadow:0 0 0 2px var(--border-strong)}
+  .tl-dot.planner{background:var(--cyan)} .tl-dot.tool{background:var(--purple)}
+  .tl-dot.final{background:var(--ok)}
+  .tl-dot.error{background:var(--danger)} .tl-dot.invalid{background:var(--warn)}
+  .tl-dot.unknown{background:var(--danger)}
+  .tl-step.current{background:rgba(59,130,246,.07);border-radius:8px}
+  .tl-step.current .tl-dot{box-shadow:0 0 0 4px rgba(96,165,250,.3)}
+  .tl-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .tl-args,.tl-result{font-family:ui-monospace,"Cascadia Code",monospace;font-size:12px;
+                      background:var(--panel-2);border:1px solid var(--border);border-radius:8px;
+                      padding:8px 10px;margin-top:6px;white-space:pre-wrap;word-break:break-word;color:var(--muted)}
+  .tl-args.err,.tl-result.err{color:#fca5a5;border-color:rgba(239,68,68,.3)}
+  .playbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .playbar .prog{flex:1;min-width:140px}
+  .op-link{color:var(--accent-2);cursor:pointer;font-size:12px;margin-right:10px;user-select:none}
+  .op-link:hover{text-decoration:underline}
+  .op-link.danger{color:var(--danger)}
+
+  @media(max-width:900px){
+    .sidebar{display:none}
+    .cols-3,.cols-2{grid-template-columns:1fr}
+    .content{padding:16px}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">A</div>
+      <div><div class="name">AgentLab</div><div class="tag">Agent Eval Platform</div></div>
+    </div>
+    <nav class="nav">
+      <div v-for="n in nav" :key="n.id" class="nav-item" :class="{active:n.id===view}"
+           @click="go(n.id)"><span class="dot"></span>{{ n.label }}</div>
+    </nav>
+    <div class="sidebar-foot">v0.1.0 · 本地原型<br>确定性断言 · 轨迹回放 · 失败归因</div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="title">{{ current.label }}</div>
+        <div class="crumb">{{ current.sub }}</div>
+      </div>
+      <span class="pill"><span class="live"></span>Harness Ready</span>
+    </header>
+
+    <div class="content">
+      <!-- ============ 首页 / 概览 ============ -->
+      <div v-show="view==='overview'">
+        <div class="grid cols-3 mb">
+          <div class="stat"><div class="lbl">任务成功率</div>
+            <div class="val tone-ok">{{ pct(d.summary.success_rate) }}</div>
+            <div class="sub">全部测试任务通过比例</div></div>
+          <div class="stat"><div class="lbl">平均延迟</div>
+            <div class="val">{{ (d.summary.avg_latency_ms/1000).toFixed(1) }}<span class="small muted"> s</span></div>
+            <div class="sub">单次任务端到端耗时</div></div>
+          <div class="stat"><div class="lbl">平均工具调用</div>
+            <div class="val">{{ d.summary.avg_tool_calls }}</div>
+            <div class="sub">每次任务平均调用工具次数</div></div>
+        </div>
+
+        <div class="grid cols-2 mb">
+          <div class="panel"><div class="hd"><h3>不同 Agent 版本性能对比</h3><span class="badge muted">成功率 %</span></div>
+            <div class="bd"><div class="chart" ref="versionChart"></div></div></div>
+          <div class="panel"><div class="hd"><h3>失败原因分布</h3><span class="badge muted">8 类归因</span></div>
+            <div class="bd"><div class="chart" ref="failChart"></div></div></div>
+        </div>
+
+        <div class="grid cols-3">
+          <div class="stat"><div class="lbl">失败归因</div>
+            <div class="val tone-purple">8<span class="small muted"> 类</span></div>
+            <div class="sub">Planning / Tool / Argument / Retrieval / State / Execution / Reasoning / Termination</div></div>
+          <div class="stat"><div class="lbl">评价机制</div>
+            <div class="val tone-accent">2<span class="small muted"> 层</span></div>
+            <div class="sub">确定性断言 + LLM-as-a-Judge</div></div>
+          <div class="stat"><div class="lbl">可复现环境</div>
+            <div class="val tone-cyan">Mock</div>
+            <div class="sub">工具响应注入 · 故障注入 · 轨迹回放</div></div>
+        </div>
+      </div>
+
+      <!-- ============ 配置版本 ============ -->
+      <div v-show="view==='configs'">
+        <div class="panel mb">
+          <div class="hd"><h3>{{ editingConfig ? '编辑配置版本' : '新增配置版本' }}</h3>
+            <span class="badge muted">Prompt / 模型 / 工具集</span></div>
+          <div class="bd">
+            <div class="row">
+              <div class="field"><label>版本号</label><input v-model="cfgForm.version" placeholder="v0.6" :disabled="editingConfig"></div>
+              <div class="field"><label>模型</label><input v-model="cfgForm.model" placeholder="deepseek-chat"></div>
+              <div class="field"><label>步数上限</label><input v-model.number="cfgForm.max_steps" type="number"></div>
+              <div class="field"><label>工具集（逗号分隔）</label><input v-model="cfgForm.toolsText" placeholder="search,compute"></div>
+            </div>
+            <div class="field mt"><label>系统提示词</label><textarea v-model="cfgForm.system_prompt" placeholder="System prompt…"></textarea></div>
+            <div class="row mt">
+              <button class="btn primary" @click="saveConfig">{{ editingConfig ? '更新版本' : '保存版本' }}</button>
+              <button class="btn" v-if="editingConfig" @click="resetConfigForm">取消</button>
+            </div>
+          </div>
+        </div>
+        <div class="panel"><div class="hd"><h3>已保存版本（{{ configs.length }}）</h3><button class="btn" @click="loadConfigs">刷新</button></div>
+          <div class="bd" style="padding:0">
+            <div v-if="!configs.length" class="empty"><div class="big">◌</div>暂无配置版本，请先在上方新增</div>
+            <table v-else><thead><tr><th>版本</th><th>模型</th><th>步数</th><th>工具集</th><th>提示词</th><th style="width:130px">操作</th></tr></thead>
+              <tbody><tr v-for="c in configs" :key="c.version">
+                <td class="mono tone-accent">{{ c.version }}</td><td>{{ c.model }}</td>
+                <td>{{ c.max_steps }}</td><td><span v-for="t in c.tools" class="badge muted" style="margin-right:4px">{{ t }}</span></td>
+                <td class="muted small">{{ (c.system_prompt||'—').slice(0,40) }}{{ (c.system_prompt||'').length>40?'…':'' }}</td>
+                <td><span class="op-link" @click="editConfig(c)">编辑</span><span class="op-link danger" @click="deleteConfig(c.version)">删除</span></td>
+              </tr></tbody></table>
+          </div></div>
+      </div>
+
+      <!-- ============ 模型接入 ============ -->
+      <div v-show="view==='models'">
+        <div class="panel mb">
+          <div class="hd"><h3>注册模型端点</h3><span class="badge muted">OpenAI Compatible</span></div>
+          <div class="bd">
+            <div class="row">
+              <div class="field"><label>名称</label><input v-model="modelForm.name" placeholder="deepseek"></div>
+              <div class="field"><label>模型 ID</label><input v-model="modelForm.model" placeholder="deepseek-chat"></div>
+              <div class="field"><label>Base URL</label><input v-model="modelForm.base_url" placeholder="https://api.deepseek.com"></div>
+              <div class="field"><label>API Key（本地保存）</label><input v-model="modelForm.api_key" type="password" placeholder="sk-…"></div>
+            </div>
+            <div class="row mt">
+              <div class="field"><label>Provider</label><input v-model="modelForm.provider" placeholder="openai-compatible"></div>
+              <button class="btn primary" @click="saveModel">注册模型</button>
+              <button class="btn" @click="resetModelForm">清空</button>
+            </div>
+          </div>
+        </div>
+        <div class="panel"><div class="hd"><h3>已注册模型（{{ models.length }}）</h3><button class="btn" @click="loadModels">刷新</button></div>
+          <div class="bd" style="padding:0">
+            <div v-if="!models.length" class="empty"><div class="big">◌</div>暂无注册模型；未注册时使用配置版本中的 model 名称</div>
+            <table v-else><thead><tr><th>名称</th><th>模型 ID</th><th>Base URL</th><th>Provider</th><th>Key</th><th style="width:80px">操作</th></tr></thead>
+              <tbody><tr v-for="m in models" :key="m.name">
+                <td class="mono tone-accent">{{ m.name }}</td><td>{{ m.model }}</td>
+                <td class="muted small">{{ m.base_url||'默认端点' }}</td><td>{{ m.provider }}</td>
+                <td class="small">{{ m.api_key?'已配置':'—' }}</td>
+                <td><span class="op-link danger" @click="deleteModel(m.name)">删除</span></td>
+              </tr></tbody></table>
+          </div></div>
+      </div>
+
+      <!-- ============ 测试集 ============ -->
+      <div v-show="view==='suites'">
+        <div class="panel mb">
+          <div class="hd"><h3>{{ editingSuite ? '编辑测试集' : '新增测试集' }}</h3><span class="badge muted">TestSuite JSON</span></div>
+          <div class="bd">
+            <div class="row">
+              <div class="field"><label>Suite ID</label><input v-model="suiteForm.suite_id" placeholder="regression" :disabled="editingSuite"></div>
+              <div class="field"><label>名称</label><input v-model="suiteForm.name" placeholder="回归测试集"></div>
+            </div>
+            <div class="field"><label>用例 JSON（数组）</label>
+              <textarea v-model="suiteForm.cases_json" placeholder='[{"task_id":"t1","query":"…","assertions":[{"type":"answer_contains","value":"…"}]}]'></textarea></div>
+            <div class="row">
+              <button class="btn primary" @click="saveSuite">{{ editingSuite ? '更新测试集' : '保存测试集' }}</button>
+              <button class="btn" v-if="editingSuite" @click="resetSuiteForm">取消</button>
+            </div>
+          </div>
+        </div>
+        <div class="panel"><div class="hd"><h3>已保存测试集（{{ suites.length }}）</h3><button class="btn" @click="loadSuites">刷新</button></div>
+          <div class="bd" style="padding:0">
+            <div v-if="!suites.length" class="empty"><div class="big">◌</div>暂无测试集</div>
+            <table v-else><thead><tr><th>Suite</th><th>名称</th><th>用例数</th><th style="width:130px">操作</th></tr></thead>
+              <tbody><tr v-for="s in suites" :key="s.suite_id">
+                <td class="mono tone-accent">{{ s.suite_id }}</td><td>{{ s.name || '—' }}</td>
+                <td><span class="badge muted">{{ s.cases.length }}</span></td>
+                <td><span class="op-link" @click="editSuite(s)">编辑</span><span class="op-link danger" @click="deleteSuite(s.suite_id)">删除</span></td>
+              </tr></tbody></table>
+          </div></div>
+      </div>
+
+      <!-- ============ 评测运行 ============ -->
+      <div v-show="view==='eval'">
+        <div class="panel mb"><div class="hd"><h3>运行评测</h3><span class="badge muted">Harness</span></div>
+          <div class="bd">
+            <div class="row">
+              <div class="field"><label>版本</label><select v-model="evalForm.version"><option v-for="c in configs" :value="c.version">{{ c.version }}</option></select></div>
+              <div class="field"><label>测试集</label><select v-model="evalForm.suite_id"><option v-for="s in suites" :value="s.suite_id">{{ s.suite_id }}</option></select></div>
+              <button class="btn primary" @click="runEval" :disabled="!evalForm.version||!evalForm.suite_id">开始评测</button>
+            </div>
+          </div></div>
+        <div v-if="report">
+          <div class="kpi-row mb">
+            <div class="stat"><div class="lbl">成功率</div><div class="val" :class="report.success_rate>=0.85?'tone-ok':'tone-danger'">{{ pct(report.success_rate) }}</div></div>
+            <div class="stat"><div class="lbl">平均延迟</div><div class="val">{{ (report.avg_latency_ms/1000).toFixed(2) }}s</div></div>
+            <div class="stat"><div class="lbl">平均工具调用</div><div class="val">{{ report.avg_tool_calls }}</div></div>
+            <div class="stat"><div class="lbl">总成本 / Token</div><div class="val small" style="font-size:20px">{{ money(report.total_cost) }} / {{ report.total_tokens }}</div></div>
+          </div>
+          <div class="panel"><div class="hd"><h3>用例结果（{{ report.passed }}/{{ report.total }}）</h3></div>
+            <div class="bd" style="padding:0"><table>
+              <thead><tr><th>用例</th><th>结果</th><th>失败归因</th><th>延迟</th><th>工具调用</th><th>成本</th></tr></thead>
+              <tbody><tr v-for="c in report.cases" :key="c.task_id">
+                <td class="mono">{{ c.task_id }}</td>
+                <td><span class="badge" :class="c.passed?'ok':'fail'">{{ c.passed?'PASS':'FAIL' }}</span></td>
+                <td>{{ c.failure==='none' ? '—' : failLabel(c.failure) }}</td>
+                <td>{{ (c.latency_ms/1000).toFixed(2) }}s</td>
+                <td>{{ c.tool_calls }}</td><td>{{ money(c.cost) }}</td>
+              </tr></tbody></table></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============ A/B 对比 ============ -->
+      <div v-show="view==='compare'">
+        <div class="panel mb"><div class="hd"><h3>多版本 A/B 对比</h3></div>
+          <div class="bd">
+            <div class="row">
+              <div class="field"><label>版本 A（新）</label><select v-model="cmp.a"><option v-for="c in configs" :value="c.version">{{ c.version }}</option></select></div>
+              <div class="field"><label>版本 B（基线）</label><select v-model="cmp.b"><option v-for="c in configs" :value="c.version">{{ c.version }}</option></select></div>
+              <div class="field"><label>测试集</label><select v-model="cmp.suite"><option v-for="s in suites" :value="s.suite_id">{{ s.suite_id }}</option></select></div>
+              <button class="btn primary" @click="runCompare" :disabled="!cmp.a||!cmp.b||!cmp.suite">对比</button>
+            </div>
+          </div></div>
+        <div v-if="cmpResult">
+          <div class="stat mb" style="text-align:center"><div class="lbl">结论</div>
+            <div class="val tone-accent" style="font-size:22px">{{ verdictLabel(cmpResult.verdict) }}</div></div>
+          <div class="panel"><div class="hd"><h3>指标差异</h3></div>
+            <div class="bd"><div class="chart" ref="compareChart" style="height:280px"></div></div></div>
+        </div>
+      </div>
+
+      <!-- ============ 回归门禁 ============ -->
+      <div v-show="view==='gate'">
+        <div class="panel mb"><div class="hd"><h3>质量阈值与回归门禁</h3></div>
+          <div class="bd">
+            <div class="row">
+              <div class="field"><label>版本</label><select v-model="gateForm.version"><option v-for="c in configs" :value="c.version">{{ c.version }}</option></select></div>
+              <div class="field"><label>测试集</label><select v-model="gateForm.suite"><option v-for="s in suites" :value="s.suite_id">{{ s.suite_id }}</option></select></div>
+              <div class="field"><label>基线版本（可选）</label><select v-model="gateForm.baseline"><option value="">— 无 —</option><option v-for="c in configs" :value="c.version">{{ c.version }}</option></select></div>
+            </div>
+            <div class="row mt">
+              <div class="field"><label>最小成功率</label><input v-model.number="gateForm.min_success_rate" type="number" step="0.01"></div>
+              <div class="field"><label>最大延迟(ms)</label><input v-model.number="gateForm.max_avg_latency_ms" type="number"></div>
+              <div class="field"><label>最大工具调用</label><input v-model.number="gateForm.max_avg_tool_calls" type="number"></div>
+              <div class="field"><label>单次最大成本（¥）</label><input v-model.number="gateForm.max_cost_per_run" type="number" step="0.0001"></div>
+              <button class="btn primary" @click="runGate" :disabled="!gateForm.version||!gateForm.suite">执行门禁</button>
+            </div>
+          </div></div>
+        <div v-if="gateResult">
+          <div class="stat mb" :style="'border-color:'+(gateResult.passed?'var(--ok)':'var(--danger)')">
+            <div class="lbl">门禁结果</div>
+            <div class="val" :class="gateResult.passed?'tone-ok':'tone-danger'">{{ gateResult.passed?'PASSED':'BLOCKED' }}</div>
+          </div>
+          <div class="panel"><div class="hd"><h3>检查项</h3></div>
+            <div class="bd"><div v-for="(v,k) in gateResult.checks" :key="k" class="kv">
+              <span class="k">{{ checkLabel(k) }}</span>
+              <span class="badge" :class="v?'ok':'fail'">{{ v?'通过':'未通过' }}</span>
+            </div></div></div>
+        </div>
+      </div>
+
+      <!-- ============ 平台自评测 ============ -->
+      <div v-show="view==='selfeval'">
+        <div class="panel mb"><div class="hd"><h3>平台自评测</h3><button class="btn" @click="loadSelfEval">刷新</button></div>
+          <div class="bd"><div class="kpi-row">
+            <div class="stat" v-for="m in selfEval.metrics" :key="m.name">
+              <div class="lbl">{{ m.name }}</div><div class="val tone-ok" style="font-size:24px">{{ pct(m.value) }}</div>
+            </div></div>
+          </div></div>
+        <div class="panel" v-if="failureDetail.length"><div class="hd"><h3>8 种失败归因明细</h3></div>
+          <div class="bd" style="padding:0"><table>
+            <thead><tr><th>场景</th><th>期望</th><th>归因</th><th>结果</th><th>说明</th></tr></thead>
+            <tbody><tr v-for="d in failureDetail" :key="d.scenario">
+              <td class="mono">{{ d.scenario }}</td>
+              <td>{{ failLabel(d.expected) }}</td>
+              <td>{{ failLabel(d.got) }}</td>
+              <td><span class="badge" :class="d.ok?'ok':'fail'">{{ d.ok?'对':'错' }}</span></td>
+              <td class="muted small">{{ d.reason }}</td>
+            </tr></tbody></table></div></div>
+      </div>
+
+      <!-- ============ 轨迹回放 ============ -->
+      <div v-show="view==='traces'">
+        <div class="panel mb">
+          <div class="hd"><h3>执行轨迹（{{ traces.length }}）</h3>
+            <div class="row" style="gap:8px">
+              <select v-model="traceFilter.version" style="width:auto"><option value="">全部版本</option><option v-for="c in configs" :value="c.version">{{ c.version }}</option></select>
+              <select v-model="traceFilter.status" style="width:auto"><option value="">全部状态</option><option value="SUCCESS">SUCCESS</option><option value="FAILED">FAILED</option><option value="ERROR">ERROR</option><option value="BUDGET_EXHAUSTED">BUDGET_EXHAUSTED</option></select>
+              <button class="btn" @click="loadTraces">刷新</button>
+            </div>
+          </div>
+          <div class="bd" style="padding:0">
+            <div v-if="!filteredTraces.length" class="empty"><div class="big">◌</div>暂无执行轨迹，请先运行评测</div>
+            <table v-else class="trace-table"><thead><tr><th>Run ID</th><th>版本</th><th>用例</th><th>状态</th><th>步数</th><th>时延</th><th>失败归因</th></tr></thead>
+              <tbody><tr v-for="t in filteredTraces" :key="t.run_id" :class="{'trace-selected':selectedTrace&&selectedTrace.run_id===t.run_id}" @click="selectTrace(t)">
+                <td class="mono tone-accent">{{ t.run_id.slice(0,8) }}</td>
+                <td class="mono">{{ t.agent_version }}</td>
+                <td class="mono">{{ t.task_id }}</td>
+                <td><span class="badge" :class="traceStatusClass(t.status)">{{ t.status }}</span></td>
+                <td>{{ t.steps.length }}</td>
+                <td>{{ (t.total_latency_ms/1000).toFixed(2) }}s</td>
+                <td class="small">{{ t.failure==='none'?'—':failLabel(t.failure) }}</td>
+              </tr></tbody></table>
+          </div>
+        </div>
+
+        <div class="panel" v-if="selectedTrace">
+          <div class="hd"><h3>轨迹时间线 · {{ selectedTrace.run_id.slice(0,8) }}</h3>
+            <div class="playbar">
+              <button class="btn primary" v-if="!playing" @click="startPlay">▶ 回放</button>
+              <button class="btn" v-else @click="stopPlay">■ 暂停</button>
+              <button class="btn" @click="resetPlay">重置</button>
+              <span class="muted small">{{ currentStep>=0 ? '第 '+(currentStep+1)+' / '+selectedTrace.steps.length+' 步' : selectedTrace.steps.length+' 步' }}</span>
+              <div class="prog"><div class="progress"><span :style="'width:'+playProgress+'%'"></span></div></div>
+            </div>
+          </div>
+          <div class="bd">
+            <div class="kpi-row mb">
+              <div class="stat"><div class="lbl">任务</div><div class="val small" style="font-size:16px">{{ selectedTrace.query }}</div></div>
+              <div class="stat"><div class="lbl">模型</div><div class="val small" style="font-size:16px">{{ selectedTrace.model }}</div></div>
+              <div class="stat"><div class="lbl">状态</div><div class="val small" style="font-size:16px" :class="traceStatusClass(selectedTrace.status)">{{ selectedTrace.status }}</div></div>
+              <div class="stat"><div class="lbl">成本 / Token</div><div class="val small" style="font-size:16px">{{ money(selectedTrace.cost) }} / {{ selectedTrace.token_usage.prompt_tokens+selectedTrace.token_usage.completion_tokens }}</div></div>
+            </div>
+            <div v-if="selectedTrace.failure!=='none'" class="badge fail mb">{{ failLabel(selectedTrace.failure) }}：{{ selectedTrace.failure_reason }}</div>
+            <div v-if="selectedTrace.answer" class="tl-result mb">最终回答：{{ selectedTrace.answer }}</div>
+            <div class="tl">
+              <div v-for="(s,i) in selectedTrace.steps" :key="i" class="tl-step" :class="{current:i===currentStep}">
+                <span class="tl-dot" :class="dotClass(s)"></span>
+                <div class="tl-head">
+                  <span class="badge muted">#{{ s.step }}</span>
+                  <span class="badge" :class="kindClass(s.kind)">{{ kindLabel(s.kind) }}</span>
+                  <span v-if="s.tool_name" class="mono tone-accent">{{ s.tool_name }}</span>
+                  <span class="badge" :class="statusClass(s.status)">{{ s.status }}</span>
+                  <span v-if="s.latency_ms" class="tl-meta">{{ s.latency_ms.toFixed(1) }} ms</span>
+                </div>
+                <div v-if="s.kind!=='final' && s.arguments && Object.keys(s.arguments).length" class="tl-args">参数：{{ JSON.stringify(s.arguments) }}</div>
+                <div v-if="s.kind!=='final' && s.result!==null && s.result!==undefined" class="tl-result">结果：{{ typeof s.result==='object' ? JSON.stringify(s.result) : s.result }}</div>
+                <div v-if="s.error" class="tl-result err">错误：{{ s.error }}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, reactive, computed, onMounted, onUnmounted, nextTick } = Vue;
+
+const FAIL_LABELS = { planning:'任务规划错误', tool_selection:'工具选择错误', argument:'工具参数错误',
+  retrieval:'检索错误', state:'状态丢失', execution:'工具执行异常', reasoning:'推理错误',
+  termination:'终止异常', none:'无' };
+const CHECK_LABELS = { success_rate:'成功率 ≥ 阈值', avg_latency_ms:'平均延迟 ≤ 阈值',
+  avg_tool_calls:'平均工具调用 ≤ 阈值', cost_per_run:'单次成本 ≤ 阈值',
+  no_regression_vs_baseline:'成功率不劣于基线' };
+const VERDICTS = { improved:'优于基线', regressed:'劣于基线', improved_efficiency:'效率改善',
+  worse_efficiency:'效率变差', no_change:'无变化' };
+
+createApp({
+  setup(){
+    const nav = [
+      {id:'overview',label:'首页概览',sub:'执行成功率、版本趋势与失败归因分布'},
+      {id:'configs',label:'配置版本',sub:'Prompt 与 Agent 配置的版本化管理'},
+      {id:'models',label:'模型接入',sub:'OpenAI 兼容端点注册与统一接入'},
+      {id:'suites',label:'测试集',sub:'自动化测试用例管理'},
+      {id:'eval',label:'评测运行',sub:'成功率、成本、延迟与失败归因统计'},
+      {id:'traces',label:'轨迹回放',sub:'执行轨迹的时间线回放与步骤详情'},
+      {id:'compare',label:'A/B 对比',sub:'多版本在相同测试集上的指标差异'},
+      {id:'gate',label:'回归门禁',sub:'质量阈值与回归检测'},
+      {id:'selfeval',label:'平台自评测',sub:'验证评测平台本身的可靠性'},
+    ];
+    const view = ref('overview');
+    const current = computed(()=>nav.find(n=>n.id===view.value));
+    const d = ref({summary:{},versions:[],failure_distribution:[]});
+    const configs = ref([]), suites = ref([]), models = ref([]);
+    const report = ref(null), cmpResult = ref(null), gateResult = ref(null);
+    const selfEval = ref({metrics:[]});
+    const failureDetail = ref([]);
+    const versionChart = ref(null), failChart = ref(null), compareChart = ref(null);
+    const cfgForm = reactive({version:'',model:'deepseek-chat',max_steps:6,system_prompt:'',toolsText:'search,compute'});
+    const modelForm = reactive({name:'',model:'',base_url:'',api_key:'',provider:'openai-compatible'});
+    const suiteForm = reactive({suite_id:'',name:'',cases_json:'[]'});
+    const evalForm = reactive({version:'',suite_id:''});
+    const cmp = reactive({a:'',b:'',suite:''});
+    const gateForm = reactive({version:'',suite:'',baseline:'',min_success_rate:0.85,max_avg_latency_ms:10000,max_avg_tool_calls:10,max_cost_per_run:1});
+    const editingConfig = ref(false);
+    const editingSuite = ref(false);
+    const traces = ref([]);
+    const traceFilter = reactive({version:'',status:''});
+    const selectedTrace = ref(null);
+    const currentStep = ref(-1);
+    const playing = ref(false);
+    let playTimer = null;
+    const filteredTraces = computed(()=>traces.value.filter(t=>
+      (!traceFilter.version || t.agent_version===traceFilter.version) &&
+      (!traceFilter.status || t.status===traceFilter.status)));
+    const playProgress = computed(()=> selectedTrace.value && selectedTrace.value.steps.length
+      ? Math.round((currentStep.value+1)/selectedTrace.value.steps.length*100) : 0);
+
+    const pct = v => (v==null||v===undefined ? '—' : (v*100).toFixed(v<1?1:0)+'%');
+    const money = v => '¥'+(v??0).toFixed(4);
+    const failLabel = k => FAIL_LABELS[k]||k;
+    const checkLabel = k => CHECK_LABELS[k]||k;
+    const verdictLabel = k => VERDICTS[k]||k;
+    const kindLabel = k => ({planner:'规划决策',tool:'工具调用',final:'最终答案'}[k]||k);
+    const kindClass = k => ({planner:'muted',tool:'muted',final:'ok'}[k]||'muted');
+    const statusClass = s => ({OK:'ok',ERROR:'fail',INVALID_ARGS:'fail',UNKNOWN_TOOL:'fail'}[s]||'muted');
+    const traceStatusClass = s => ({SUCCESS:'ok',FAILED:'fail',ERROR:'fail',BUDGET_EXHAUSTED:'fail'}[s]||'muted');
+    const dotClass = s => {
+      const base = s.kind;
+      if (s.status==='ERROR') return 'error';
+      if (s.status==='INVALID_ARGS') return 'invalid';
+      if (s.status==='UNKNOWN_TOOL') return 'unknown';
+      return base;
+    };
+
+    async function api(path, opts){
+      const r = await fetch(path, opts);
+      if(!r.ok) throw new Error((await r.text())||r.status);
+      return r.json();
+    }
+    function go(id){ view.value=id; if(id==='overview') nextTick(drawDashboard); }
+
+    async function loadDashboard(){ d.value = await api('/api/v1/dashboard'); await nextTick(); drawDashboard(); }
+    async function loadConfigs(){ configs.value = await api('/api/v1/configs'); }
+    async function loadModels(){ models.value = await api('/api/v1/models'); }
+    function resetModelForm(){ modelForm.name=''; modelForm.model=''; modelForm.base_url=''; modelForm.api_key=''; modelForm.provider='openai-compatible'; }
+    async function saveModel(){
+      if(!modelForm.name.trim()||!modelForm.model.trim()){ alert('请填写名称与模型 ID'); return; }
+      await api('/api/v1/models',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:modelForm.name.trim(),model:modelForm.model.trim(),
+          base_url:modelForm.base_url.trim()||null,api_key:modelForm.api_key,
+          provider:modelForm.provider||'openai-compatible'})});
+      resetModelForm(); await loadModels();
+    }
+    async function deleteModel(name){
+      if(!confirm('确认删除模型 '+name+' ？')) return;
+      await api('/api/v1/models/'+encodeURIComponent(name),{method:'DELETE'});
+      await loadModels();
+    }
+    async function loadSuites(){ suites.value = await api('/api/v1/suites'); }
+    async function loadSelfEval(){ selfEval.value = await api('/api/v1/self-eval');
+      failureDetail.value = (selfEval.value.metrics||[]).find(m=>m.details)?.details||[]; }
+
+    async function saveConfig(){
+      if(!cfgForm.version.trim()){ alert('请填写版本号'); return; }
+      const tools = cfgForm.toolsText.split(',').map(s=>s.trim()).filter(Boolean);
+      await api('/api/v1/configs',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({version:cfgForm.version.trim(),model:cfgForm.model,max_steps:cfgForm.max_steps,
+          system_prompt:cfgForm.system_prompt,tools: tools.length?tools:['search','compute']})});
+      resetConfigForm();
+      await loadConfigs();
+    }
+    function resetConfigForm(){
+      cfgForm.version=''; cfgForm.model='deepseek-chat'; cfgForm.max_steps=6;
+      cfgForm.system_prompt=''; cfgForm.toolsText='search,compute'; editingConfig.value=false;
+    }
+    function editConfig(c){
+      cfgForm.version=c.version; cfgForm.model=c.model; cfgForm.max_steps=c.max_steps;
+      cfgForm.system_prompt=c.system_prompt||''; cfgForm.toolsText=(c.tools||[]).join(',');
+      editingConfig.value=true;
+    }
+    async function deleteConfig(version){
+      if(!confirm('确认删除配置版本 '+version+' ？')) return;
+      await api('/api/v1/configs/'+version,{method:'DELETE'});
+      await loadConfigs();
+    }
+    async function saveSuite(){
+      let cases=[]; try{ cases=JSON.parse(suiteForm.cases_json||'[]'); }catch(e){ alert('用例 JSON 格式错误'); return; }
+      await api('/api/v1/suites',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({suite_id:suiteForm.suite_id,name:suiteForm.name,cases})});
+      resetSuiteForm();
+      await loadSuites();
+    }
+    function resetSuiteForm(){ suiteForm.suite_id=''; suiteForm.name=''; suiteForm.cases_json='[]'; editingSuite.value=false; }
+    function editSuite(s){
+      suiteForm.suite_id=s.suite_id; suiteForm.name=s.name||'';
+      suiteForm.cases_json=JSON.stringify(s.cases||[],null,2); editingSuite.value=true;
+    }
+    async function deleteSuite(id){
+      if(!confirm('确认删除测试集 '+id+' ？')) return;
+      await api('/api/v1/suites/'+id,{method:'DELETE'});
+      await loadSuites();
+    }
+    async function loadTraces(){ traces.value = await api('/api/v1/traces'); }
+    function selectTrace(t){ stopPlay(); selectedTrace.value=t; currentStep.value=-1; }
+    function startPlay(){
+      if(!selectedTrace.value) return;
+      const n=selectedTrace.value.steps.length;
+      if(!n) return;
+      stopPlay();
+      currentStep.value=0; playing.value=true;
+      playTimer=setInterval(()=>{
+        if(currentStep.value>=n-1){ stopPlay(); return; }
+        currentStep.value++;
+      },700);
+    }
+    function stopPlay(){ if(playTimer){ clearInterval(playTimer); playTimer=null; } playing.value=false; }
+    function resetPlay(){ stopPlay(); currentStep.value=-1; }
+    async function runEval(){
+      report.value = await api('/api/v1/eval',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({version:evalForm.version,suite_id:evalForm.suite_id})});
+    }
+    async function runCompare(){
+      cmpResult.value = await api('/api/v1/compare',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({version_a:cmp.a,version_b:cmp.b,suite_id:cmp.suite})});
+      await nextTick(); drawCompare();
+    }
+    async function runGate(){
+      gateResult.value = await api('/api/v1/gate',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({version:gateForm.version,suite_id:gateForm.suite,
+          baseline_version:gateForm.baseline||null,
+          thresholds:{min_success_rate:gateForm.min_success_rate,
+            max_avg_latency_ms:gateForm.max_avg_latency_ms,
+            max_avg_tool_calls:gateForm.max_avg_tool_calls,
+            max_cost_per_run:gateForm.max_cost_per_run}})});
+    }
+
+    function chartInit(el){ return el ? (echarts.getInstanceByDom(el)||echarts.init(el)) : null; }
+    function drawDashboard(){
+      const vc = chartInit(versionChart.value);
+      if(vc) vc.setOption({
+        tooltip:{trigger:'axis'}, grid:{left:40,right:20,top:30,bottom:30},
+        xAxis:{type:'category',data:(d.value.versions||[]).map(v=>v.version),
+               axisLine:{lineStyle:{color:'#2b3a4c'}},axisLabel:{color:'#8a97a6'}},
+        yAxis:{type:'value',max:100,splitLine:{lineStyle:{color:'#1f2a37'}},
+               axisLabel:{color:'#8a97a6',formatter:'{value}%'}},
+        series:[{type:'line',smooth:true,data:(d.value.versions||[]).map(v=>Math.round(v.success_rate*100)),
+                 symbolSize:8,lineStyle:{width:3,color:'#3b82f6'},
+                 itemStyle:{color:'#60a5fa'},areaStyle:{color:{type:'linear',x:0,y:0,x2:0,y2:1,
+                 colorStops:[{offset:0,color:'rgba(59,130,246,.35)'},{offset:1,color:'rgba(59,130,246,0)'}]}}}]
+      });
+      const fc = chartInit(failChart.value);
+      if(fc) fc.setOption({
+        tooltip:{trigger:'item'}, legend:{bottom:0,textStyle:{color:'#8a97a6'}},
+        color:['#f59e0b','#a78bfa','#22d3ee','#ef4444','#8a97a6','#3b82f6','#22c55e','#f472b6'],
+        series:[{type:'pie',radius:['45%','70%'],center:['50%','44%'],
+                 data:(d.value.failure_distribution||[]).map(x=>({name:x.label,value:x.value})),
+                 label:{color:'#e8eef5',formatter:'{b}\n{d}%'},itemStyle:{borderColor:'#131a23',borderWidth:2}}]
+      });
+    }
+    function drawCompare(){
+      const cc = chartInit(compareChart.value);
+      if(!cc||!cmpResult.value) return;
+      const metrics = ['success_rate','avg_latency_ms','avg_tool_calls','total_cost'];
+      const a=cmpResult.value, names={success_rate:'成功率',avg_latency_ms:'平均延迟',avg_tool_calls:'工具调用',total_cost:'总成本'};
+      cc.setOption({
+        tooltip:{trigger:'axis'}, legend:{textStyle:{color:'#8a97a6'}},
+        grid:{left:50,right:20,top:40,bottom:30},
+        xAxis:{type:'category',data:metrics.map(m=>names[m]),axisLabel:{color:'#8a97a6'}},
+        yAxis:{type:'value',splitLine:{lineStyle:{color:'#1f2a37'}},axisLabel:{color:'#8a97a6'}},
+        series:[
+          {name:a.a_version,type:'bar',data:metrics.map(m=>a[m]&&a[m].a!==undefined?a[m].a:0),itemStyle:{color:'#3b82f6'}},
+          {name:a.b_version,type:'bar',data:metrics.map(m=>a[m]&&a[m].b!==undefined?a[m].b:0),itemStyle:{color:'#a78bfa'}},
+        ]
+      });
+    }
+    const handleResize = ()=>{ [versionChart.value,failChart.value,compareChart.value].forEach(el=>{
+      if(el){ const i=echarts.getInstanceByDom(el); if(i) i.resize(); } }); };
+
+    onMounted(async ()=>{
+      try{ await Promise.all([loadDashboard(),loadConfigs(),loadModels(),loadSuites(),loadSelfEval(),loadTraces()]); }catch(e){}
+      window.addEventListener('resize',handleResize);
+    });
+    onUnmounted(()=>{ stopPlay(); window.removeEventListener('resize',handleResize); });
+
+    return { nav, view, current, go, d, configs, suites, models, report, cmpResult, gateResult, selfEval,
+      failureDetail, versionChart, failChart, compareChart, cfgForm, modelForm, suiteForm, evalForm, cmp, gateForm,
+      traces, traceFilter, selectedTrace, currentStep, playing, filteredTraces, playProgress,
+      editingConfig, editingSuite, pct, money, failLabel, checkLabel, verdictLabel,
+      kindLabel, kindClass, statusClass, traceStatusClass, dotClass,
+      loadConfigs, loadModels, loadSuites, loadSelfEval, loadTraces,
+      saveConfig, saveSuite, runEval, runCompare, runGate,
+      resetConfigForm, editConfig, deleteConfig, saveModel, resetModelForm, deleteModel,
+      resetSuiteForm, editSuite, deleteSuite,
+      selectTrace, startPlay, stopPlay, resetPlay };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>

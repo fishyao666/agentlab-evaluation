@@ -1,0 +1,140 @@
+"""回归测试：覆盖演示数据可信度、删除级联、模型接入、持久化、异步 LLM 链路与裁判层。"""
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from agent_core.gateway import LLMResult, ToolCall
+from agentlab import demo
+from agentlab.api import create_app
+from agentlab.configs import ConfigRegistry
+from agentlab.demo import demo_tools
+from agentlab.evaluate import run_case
+from agentlab.harness import Harness, llm_planner
+from agentlab.judge import LLMJudge
+from agentlab.models import (AgentConfig, Assertion, TestCase, TestSuite)
+
+
+def _seed(c, version="v1", suite_id="s1"):
+    suite = TestSuite(suite_id=suite_id, cases=[
+        TestCase(task_id="t1", query="查房源", required_tools=["search"],
+                 assertions=[Assertion(type="answer_contains", value="已完成")]),
+    ])
+    c.post("/api/v1/suites", json=suite.model_dump())
+    c.post("/api/v1/configs", json=AgentConfig(
+        version=version, model="deepseek-chat", tools=["search", "compute"]).model_dump())
+
+
+def test_demo_targets_and_failure_distribution():
+    reports, versions, _ = demo.build_demo_reports(Harness(demo_tools()), None)
+    rates = {v.version: reports[v.version].success_rate for v in versions}
+    assert rates["v0.1"] == 0.4
+    assert rates["v0.5"] == 0.9  # 不再是 100%，失败分布非空
+    assert all(0 < rates[v.version] < 1 for v in versions)
+    pie = demo.demo_dashboard(reports, versions)["failure_distribution"]
+    assert sum(item["value"] for item in pie) == 100
+    assert len(pie) >= 4
+
+
+def test_delete_cascades_reports_and_traces():
+    with TestClient(create_app()) as c:
+        _seed(c)
+        c.post("/api/v1/eval", json={"version": "v1", "suite_id": "s1"})
+        assert len(c.get("/api/v1/traces").json()) == 1
+        c.delete("/api/v1/configs/v1")
+        c.delete("/api/v1/suites/s1")
+        assert c.get("/api/v1/traces").json() == []
+        assert c.get("/api/v1/configs").json() == []
+        assert c.get("/api/v1/suites").json() == []
+
+
+def test_model_api_crud():
+    with TestClient(create_app()) as c:
+        c.post("/api/v1/models", json={"name": "ds", "model": "deepseek-chat",
+                                       "base_url": "https://api.deepseek.com"})
+        assert [m["name"] for m in c.get("/api/v1/models").json()] == ["ds"]
+        assert c.delete("/api/v1/models/ds").json() == {"deleted": "ds"}
+        assert c.get("/api/v1/models").json() == []
+
+
+def test_compare_api_and_static_assets():
+    with TestClient(create_app()) as c:
+        _seed(c, "v1")
+        _seed(c, "v2", "s2")
+        result = c.post("/api/v1/compare", json={
+            "version_a": "v1", "version_b": "v2", "suite_id": "s1"}).json()
+        assert result["a_version"] == "v1"
+        assert "verdict" in result
+        assert c.get("/").status_code == 200
+        assert c.get("/static/vue.global.prod.js").status_code == 200
+        assert c.get("/static/echarts.min.js").status_code == 200
+
+
+def test_persistence_across_restart(tmp_path):
+    data_file = str(tmp_path / "state.json")
+    with TestClient(create_app(data_file=data_file)) as c:
+        _seed(c)
+        c.post("/api/v1/eval", json={"version": "v1", "suite_id": "s1"})
+    with TestClient(create_app(data_file=data_file)) as c:
+        assert c.get("/api/v1/configs/v1").json()["version"] == "v1"
+        assert len(c.get("/api/v1/suites").json()) == 1
+        assert len(c.get("/api/v1/traces").json()) == 1
+        assert c.get("/api/v1/dashboard").json()["suite_id"] == "s1"
+
+
+def test_natural_version_sort():
+    registry = ConfigRegistry()
+    for version in ("v0.2", "v0.10", "v0.9"):
+        registry.save_config(AgentConfig(version=version))
+    assert [c.version for c in registry.list_configs()] == ["v0.2", "v0.9", "v0.10"]
+
+
+class _FakeClient:
+    """两轮返回：先工具调用，再最终答案；usage 用于验证成本统计。"""
+
+    async def chat(self, messages, tools):
+        if any(m.get("role") == "tool" for m in messages):
+            return LLMResult(final_text="找到房源A",
+                             usage={"prompt_tokens": 30, "completion_tokens": 10})
+        return LLMResult(tool_calls=[ToolCall(id="1", name="search",
+                                              arguments={"query": "房源"})],
+                         usage={"prompt_tokens": 40, "completion_tokens": 12})
+
+
+def test_async_llm_planner_sync_bridge_and_usage():
+    import asyncio
+
+    cfg = AgentConfig(version="llm", model="deepseek-chat", max_steps=5, tools=["search"])
+    case = TestCase(task_id="t", query="查房源")
+    planner = llm_planner(_FakeClient(), "你是助手")
+    harness = Harness(demo_tools())
+
+    trace = asyncio.run(harness.run_async("查房源", cfg, case, planner))
+    assert trace.status == "SUCCESS" and trace.answer == "找到房源A"
+    assert trace.token_usage.total == 92 and trace.cost > 0
+    assert [step.kind for step in trace.steps] == ["tool", "final"]
+
+    bridged = harness.run("查房源", cfg, case, planner)
+    assert bridged.answer == trace.answer
+    assert bridged.token_usage.total == trace.token_usage.total
+
+
+def test_llm_judge_second_layer():
+    cfg = AgentConfig(version="v1", model="deepseek-chat", max_steps=5)
+    case = TestCase(task_id="t", query="查房源",
+                    assertions=[Assertion(type="answer_contains", value="房源A")])
+
+    def planner(state, specs):
+        if state["steps"] == 0:
+            return {"type": "tool", "name": "search", "arguments": {"query": "房源"}}
+        return {"type": "final", "answer": "找到房源A"}
+
+    harness = Harness(demo_tools())
+    accepted = run_case(harness, cfg, case, planner, judge=LLMJudge())
+    assert accepted.passed and accepted.assertions["llm_judge"] is True
+
+    class RejectingJudge(LLMJudge):
+        def judge_sync(self, query, answer, reference=""):
+            return {"score": 0.1, "passed": False, "rationale": "语义不完整"}
+
+    rejected = run_case(harness, cfg, case, planner, judge=RejectingJudge())
+    assert not rejected.passed and rejected.failure.value == "reasoning"
