@@ -4,11 +4,14 @@
 回放与仪表盘的 REST 接口。评测运行依赖一个 ``planner_factory(test_case) -> planner``
 （离线用脚本化 planner，真实运行用 LLM planner），由 ``create_app`` 注入。
 
-配置/测试集/评测报告/执行轨迹默认持久化到 ``agentlab_state.json``（可通过
-``data_file`` 覆盖），服务重启后真实评测数据仍然可用。使用
+配置/测试集/评测报告/执行轨迹默认持久化到 ``agentlab_state.json``；传入
+``db_dsn``（如 ``sqlite:///agentlab_state.db`` 或 ``postgresql://...``）则切换到
+规范化的关系表存储。服务重启后真实评测数据仍然可用。使用
 ``python -m agentlab.api`` 启动时会自动用演示数据做一次真实评测作为初始数据。
 
-单机、JSON/SQLite 原型：无多租户与鉴权，不可公网部署。
+可选 API Key 鉴权：``api_key`` 或环境变量 ``AGENTLAB_API_KEY`` 配置后，所有
+``/api/v1/*`` 接口要求 ``X-API-Key`` 头。成本统计从真实用量（token）与可配置
+定价表（``AGENTLAB_PRICING_JSON``）计算。
 """
 from __future__ import annotations
 
@@ -23,13 +26,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import demo
 from . import evaluation as self_eval
+from .auth import keys_from_env
 from .compare import compare
 from .configs import ConfigRegistry, ModelSpec, version_key as _version_key
 from .evaluate import run_suite
 from .gate import gate
 from .harness import Harness, llm_planner, scripted_planner_factory
 from .judge import LLMJudge
-from .models import AgentConfig, TestSuite, Thresholds
+from .models import AgentConfig, TestSuite, Thresholds, Trace, active_pricing
+from .replay import replay_trace
+from .sqlstore import SQLStateStore
 from .store import StateStore
 
 DEFAULT_DATA_FILE = "agentlab_state.json"
@@ -63,6 +69,11 @@ class CompareIn(BaseModel):
     version_a: str = Field(min_length=1)
     version_b: str = Field(min_length=1)
     suite_id: str = Field(min_length=1)
+
+
+class ReplayIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: str = Field(min_length=1)
 
 
 def _dashboard_from_reports(reports: dict[str, dict[str, dict]]) -> dict:
@@ -106,16 +117,23 @@ def _dashboard_from_reports(reports: dict[str, dict[str, dict]]) -> dict:
 def create_app(planner_factory: Callable | None = None, harness: Harness | None = None,
                registry: ConfigRegistry | None = None,
                data_file: str | os.PathLike | None = None,
+               db_dsn: str | None = None,
+               api_key: str | list[str] | None = None,
                seed_demo: bool = False, use_llm: bool = False, use_judge: bool = False):
     """构建 FastAPI 应用。
 
-    ``data_file``：持久化文件路径（None 表示纯内存，测试用）。
+    ``data_file``：JSON 持久化路径（None 表示纯内存，测试用）。
+    ``db_dsn``：关系型后端 DSN（如 ``sqlite:///state.db``），优先于 ``data_file``。
+    ``api_key``：API Key 鉴权密钥；None 时读取 ``AGENTLAB_API_KEY``，仍为空则关闭。
     ``seed_demo``：首次启动（状态为空）时用演示数据跑一次真实评测作为初始数据。
     ``use_llm``：用已注册模型 / 环境变量构建真实 LLM planner；否则用默认脚本化
     planner，使评测 / A-B / 门禁开箱即用（无需密钥）。
     ``use_judge``：在确定性断言之外启用 LLM-as-a-Judge 语义复核。
     """
-    store = StateStore(data_file)
+    if db_dsn:
+        store = SQLStateStore(db_dsn)
+    else:
+        store = StateStore(data_file)
     registry = registry or ConfigRegistry()
     harness = harness or Harness(demo.demo_tools())
     if store.configs or store.models:
@@ -180,8 +198,14 @@ def create_app(planner_factory: Callable | None = None, harness: Harness | None 
         )
 
     def _run(version: str, suite_id: str):
-        cfg = registry.get_config(version)
-        suite = _get_suite(suite_id)
+        try:
+            cfg = registry.get_config(version)
+        except KeyError:
+            raise HTTPException(404, f"config not found: {version}")
+        try:
+            suite = _get_suite(suite_id)
+        except KeyError:
+            raise HTTPException(404, f"suite not found: {suite_id}")
         factory = planner_factory
         if factory is None:
             factory = (lambda case: llm_planner(_llm_client_for(cfg), cfg.system_prompt)) if use_llm \
@@ -194,6 +218,28 @@ def create_app(planner_factory: Callable | None = None, harness: Harness | None 
 
     app = FastAPI(title="AgentLab 智能体执行轨迹回放与可靠性评测平台")
     app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
+
+    # ---- 可选 API Key 鉴权：仅保护 /api/v1/*，首页与静态资源放行 ----
+    if api_key is None:
+        auth_keys = keys_from_env()
+    elif isinstance(api_key, str):
+        auth_keys = [k.strip() for k in api_key.split(",") if k.strip()]
+    else:
+        auth_keys = list(api_key)
+    if auth_keys:
+        import hmac
+
+        from starlette.requests import Request
+        from starlette.responses import JSONResponse
+
+        @app.middleware("http")
+        async def api_key_guard(request: Request, call_next):
+            # 首页与静态资源始终放行；仅保护评测 API。
+            if request.url.path.startswith("/api/v1/"):
+                supplied = request.headers.get("x-api-key") or request.query_params.get("api_key", "")
+                if not any(hmac.compare_digest(supplied, k) for k in auth_keys):
+                    return JSONResponse({"detail": "invalid or missing API key"}, status_code=401)
+            return await call_next(request)
 
     # ---- 首次启动：用演示数据做一次真实评测（可选） ----
     if seed_demo and store.is_empty():
@@ -316,6 +362,64 @@ def create_app(planner_factory: Callable | None = None, harness: Harness | None 
             raise HTTPException(404, "trace not found")
         return traces[run_id]
 
+    @app.post("/api/v1/replay")
+    def replay_run(req: ReplayIn):
+        """用历史轨迹固化的工具响应重放执行，验证轨迹是否可复现。"""
+        if req.run_id not in traces:
+            raise HTTPException(404, "trace not found")
+        trace = Trace(**traces[req.run_id])
+        try:
+            cfg = registry.get_config(trace.agent_version)
+        except KeyError:
+            # 演示轨迹可能对应已删除的配置：用轨迹自身字段重建等价配置。
+            cfg = AgentConfig(
+                version=trace.agent_version or "replay",
+                model=trace.model or "default",
+                max_steps=max(len(trace.steps), 1),
+            )
+        result, replayed = replay_trace(trace, harness, cfg)
+        # 重放轨迹也入库，便于前端直接查看；_persist 会一并落盘。
+        _trace_sink(replayed)
+        _persist()
+        return result
+
+    @app.get("/api/v1/costs")
+    def cost_summary():
+        """从真实评测报告聚合 token 用量与成本，并给出定价来源。
+
+        所有数值来自 ``run_suite`` 落盘的真实报告（trace.token_usage），
+        ``unit_pricing`` 为当前生效定价（可用 AGENTLAB_PRICING_JSON 覆盖）。
+        """
+        pricing = active_pricing()
+        by_model: dict[str, dict] = {}
+        for trace in traces.values():
+            tokens = trace.get("token_usage") or {}
+            model = trace.get("model") or "default"
+            bucket = by_model.setdefault(model, {"runs": 0, "prompt_tokens": 0,
+                                                  "completion_tokens": 0, "recorded_cost": 0.0})
+            bucket["runs"] += 1
+            bucket["prompt_tokens"] += int(tokens.get("prompt_tokens", 0))
+            bucket["completion_tokens"] += int(tokens.get("completion_tokens", 0))
+            bucket["recorded_cost"] += float(trace.get("cost", 0.0))
+        items = []
+        for model, b in by_model.items():
+            p, c = pricing.get(model, pricing["default"])
+            items.append({
+                "model": model,
+                "runs": b["runs"],
+                "prompt_tokens": b["prompt_tokens"],
+                "completion_tokens": b["completion_tokens"],
+                "total_tokens": b["prompt_tokens"] + b["completion_tokens"],
+                "cost_at_current_pricing": round(
+                    b["prompt_tokens"] / 1e6 * p + b["completion_tokens"] / 1e6 * c, 6),
+                "recorded_cost": round(b["recorded_cost"], 6),
+            })
+        return {"items": items,
+                "total_cost": round(sum(i["cost_at_current_pricing"] for i in items), 6),
+                "unit_pricing": {k: list(v) for k, v in pricing.items()},
+                "pricing_source": "AGENTLAB_PRICING_JSON" if os.environ.get("AGENTLAB_PRICING_JSON")
+                                  else "default"}
+
     @app.get("/api/v1/self-eval")
     def self_evaluate():
         return self_eval.evaluate()
@@ -338,11 +442,13 @@ def main():
     import uvicorn
 
     data_file = os.environ.get("AGENTLAB_DATA_FILE", DEFAULT_DATA_FILE)
+    db_dsn = os.environ.get("AGENTLAB_DB_DSN")  # 如 sqlite:///agentlab_state.db
     host = os.environ.get("AGENTLAB_HOST", "0.0.0.0")
     port = int(os.environ.get("AGENTLAB_PORT", "8000"))
     use_llm = os.environ.get("AGENTLAB_USE_LLM", "").lower() in ("1", "true", "yes")
     use_judge = os.environ.get("AGENTLAB_USE_JUDGE", "").lower() in ("1", "true", "yes")
-    app = create_app(seed_demo=True, data_file=data_file, use_llm=use_llm, use_judge=use_judge)
+    app = create_app(seed_demo=True, data_file=data_file, db_dsn=db_dsn,
+                     use_llm=use_llm, use_judge=use_judge)
     uvicorn.run(app, host=host, port=port)
 
 

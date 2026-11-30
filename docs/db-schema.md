@@ -53,13 +53,29 @@ failure_distribution{}, cases[]
 
 ## 存储介质
 
-| 层 | 原型 | 生产目标 |
+AgentLab 的评测数据（配置/模型/测试集/报告/轨迹）通过可插拔后端持久化，
+由 `AGENTLAB_DB_DSN`（或 `create_app(db_dsn=...)`）选择：
+
+| DSN | 后端 | 说明 |
 | --- | --- | --- |
-| 配置/模型/测试集 | 内存（`ConfigRegistry`） | PostgreSQL |
-| 执行轨迹 | 内存 Trace + SQLite `runs`/`spans` | PostgreSQL（事件表） |
-| 任务队列/缓存 | 同步直接执行 | Redis（队列/去重/缓存） |
+| 未设置 | JSON 文件 | `agentlab_state.json`，默认、零依赖 |
+| `sqlite:///path` | SQLite | 规范化关系表，本地推荐 |
+| `postgresql://...` | PostgreSQL | 需 `psycopg[binary]` |
+
+关系后端 `agentlab/sqlstore.py` 的 `SQLStateStore` 使用以下规范化表，写入为
+单事务 UPSERT，读取在启动时载入内存镜像：
+
+| 表 | 主键 | 内容 |
+| --- | --- | --- |
+| `configs` | `key` | AgentConfig（版本 → JSON） |
+| `models` | `key` | ModelSpec（名称 → JSON） |
+| `suites` | `key` | TestSuite（ID → JSON） |
+| `reports` | `(suite_id, version)` | EvalReport JSON |
+| `traces` | `key` | Trace（run_id → JSON） |
+
+`SQLStateStore` 与 `agentlab/store.py` 的 `StateStore` 接口完全一致，
+`create_app` 无需感知底层实现。
 
 `agent_core/storage.py` 提供 SQLite 与 PostgreSQL 的统一连接适配；
 `agent_core/postgres.py` 的 `PostgresStore` 是与 `Store` 接口兼容的 PostgreSQL
 实现（save/load/span/traces），可直接传给 `Runtime` / `LangGraphRuntime` 做迁移。
-演示报告与轨迹通过 `agentlab/store.py` 持久化到 JSON 文件。

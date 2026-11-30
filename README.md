@@ -8,11 +8,18 @@ AgentLab captures and replays agent execution traces, attributes failures, compa
 
 ## Core Features
 
-- Trace and evaluation-case persistence.
+- Trace and evaluation-case persistence (failure attribution and assertion results
+  are written back to each trace, so the replay view matches evaluation reports).
+- Trace replay: reconstruct an offline tool environment from recorded tool responses
+  and re-drive the harness to verify a run's execution path is reproducible.
 - Failure attribution across eight categories.
-- Replay harness and run comparison.
+- Run comparison across versions.
 - Configurable pass/fail gates and regression checks.
 - Optional LLM judge and API-backed evaluation.
+- Pluggable persistence: JSON file, normalized SQLite (`sqlite:///...`), or
+  PostgreSQL (`postgresql://...`) via `AGENTLAB_DB_DSN`.
+- Optional API Key authentication (`AGENTLAB_API_KEY`) on all API routes.
+- Real-usage cost reporting with configurable pricing (`AGENTLAB_PRICING_JSON`).
 - Local dashboard and seeded demonstration workflow.
 
 ## Tech Stack

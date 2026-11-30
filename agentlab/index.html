@@ -114,6 +114,10 @@
   .delta-up{color:var(--ok)} .delta-down{color:var(--danger)}
 
   /* ---------- 轨迹回放时间线 ---------- */
+  .replay-result{padding:12px 14px;border-radius:10px;border:1px solid var(--border-strong)}
+  .replay-result.rp-ok{background:rgba(34,197,94,.06);border-color:rgba(34,197,94,.35)}
+  .replay-result.rp-fail{background:rgba(239,68,68,.06);border-color:rgba(239,68,68,.35)}
+  .rp-head{display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap}
   .trace-table td{cursor:pointer}
   tr.trace-selected{background:rgba(59,130,246,.08)}
   .tl{position:relative;padding-left:26px;margin-top:4px}
@@ -191,7 +195,7 @@
             <div class="bd"><div class="chart" ref="failChart"></div></div></div>
         </div>
 
-        <div class="grid cols-3">
+        <div class="grid cols-3 mb">
           <div class="stat"><div class="lbl">失败归因</div>
             <div class="val tone-purple">8<span class="small muted"> 类</span></div>
             <div class="sub">Planning / Tool / Argument / Retrieval / State / Execution / Reasoning / Termination</div></div>
@@ -202,6 +206,17 @@
             <div class="val tone-cyan">Mock</div>
             <div class="sub">工具响应注入 · 故障注入 · 轨迹回放</div></div>
         </div>
+
+        <div class="panel"><div class="hd"><h3>真实用量成本</h3><span class="badge muted">{{ costSummary && costSummary.pricing_source==='AGENTLAB_PRICING_JSON' ? '自定义定价' : '默认定价' }}</span></div>
+          <div class="bd" style="padding:0">
+            <div v-if="!costSummary || !costSummary.items.length" class="empty"><div class="big">◌</div>暂无评测轨迹，运行一次评测后显示真实 token 用量与成本</div>
+            <table v-else><thead><tr><th>模型</th><th>运行次数</th><th>Prompt tokens</th><th>Completion tokens</th><th>当前定价成本</th></tr></thead>
+              <tbody><tr v-for="it in costSummary.items" :key="it.model">
+                <td class="mono tone-accent">{{ it.model }}</td><td>{{ it.runs }}</td>
+                <td>{{ it.prompt_tokens }}</td><td>{{ it.completion_tokens }}</td>
+                <td class="tone-ok">{{ money(it.cost_at_current_pricing) }}</td>
+              </tr></tbody></table>
+          </div></div>
       </div>
 
       <!-- ============ 配置版本 ============ -->
@@ -427,6 +442,7 @@
               <button class="btn primary" v-if="!playing" @click="startPlay">▶ 回放</button>
               <button class="btn" v-else @click="stopPlay">■ 暂停</button>
               <button class="btn" @click="resetPlay">重置</button>
+              <button class="btn" @click="verifyReplay" :disabled="replaying">{{ replaying?'重放中…':'⟳ 重放验证' }}</button>
               <span class="muted small">{{ currentStep>=0 ? '第 '+(currentStep+1)+' / '+selectedTrace.steps.length+' 步' : selectedTrace.steps.length+' 步' }}</span>
               <div class="prog"><div class="progress"><span :style="'width:'+playProgress+'%'"></span></div></div>
             </div>
@@ -439,6 +455,16 @@
               <div class="stat"><div class="lbl">成本 / Token</div><div class="val small" style="font-size:16px">{{ money(selectedTrace.cost) }} / {{ selectedTrace.token_usage.prompt_tokens+selectedTrace.token_usage.completion_tokens }}</div></div>
             </div>
             <div v-if="selectedTrace.failure!=='none'" class="badge fail mb">{{ failLabel(selectedTrace.failure) }}：{{ selectedTrace.failure_reason }}</div>
+            <div v-if="replayResult" class="replay-result mb" :class="replayResult.reproducible?'rp-ok':'rp-fail'">
+              <div class="rp-head">
+                <span class="badge" :class="replayResult.reproducible?'ok':'fail'">{{ replayResult.reproducible?'✓ 执行路径可复现':'✗ 执行路径不一致' }}</span>
+                <span class="muted small">{{ replayResult.tool_responses_recorded }}/{{ replayResult.tool_calls_in_trace }} 个工具响应由历史轨迹固化</span>
+              </div>
+              <div class="small muted">{{ replayResult.notes }}</div>
+              <div v-if="!replayResult.reproducible" class="small">
+                不一致步骤：{{ replayResult.steps.filter(s=>!s.match).map(s=>'#'+(s.index+1)).join('、') || '无' }}
+              </div>
+            </div>
             <div v-if="selectedTrace.answer" class="tl-result mb">最终回答：{{ selectedTrace.answer }}</div>
             <div class="tl">
               <div v-for="(s,i) in selectedTrace.steps" :key="i" class="tl-step" :class="{current:i===currentStep}">
@@ -493,6 +519,7 @@ createApp({
     const d = ref({summary:{},versions:[],failure_distribution:[]});
     const configs = ref([]), suites = ref([]), models = ref([]);
     const report = ref(null), cmpResult = ref(null), gateResult = ref(null);
+    const costSummary = ref(null);
     const selfEval = ref({metrics:[]});
     const failureDetail = ref([]);
     const versionChart = ref(null), failChart = ref(null), compareChart = ref(null);
@@ -509,6 +536,8 @@ createApp({
     const selectedTrace = ref(null);
     const currentStep = ref(-1);
     const playing = ref(false);
+    const replaying = ref(false);
+    const replayResult = ref(null);
     let playTimer = null;
     const filteredTraces = computed(()=>traces.value.filter(t=>
       (!traceFilter.version || t.agent_version===traceFilter.version) &&
@@ -540,7 +569,7 @@ createApp({
     }
     function go(id){ view.value=id; if(id==='overview') nextTick(drawDashboard); }
 
-    async function loadDashboard(){ d.value = await api('/api/v1/dashboard'); await nextTick(); drawDashboard(); }
+    async function loadDashboard(){ d.value = await api('/api/v1/dashboard'); try{ costSummary.value = await api('/api/v1/costs'); }catch(e){ costSummary.value = null; } await nextTick(); drawDashboard(); }
     async function loadConfigs(){ configs.value = await api('/api/v1/configs'); }
     async function loadModels(){ models.value = await api('/api/v1/models'); }
     function resetModelForm(){ modelForm.name=''; modelForm.model=''; modelForm.base_url=''; modelForm.api_key=''; modelForm.provider='openai-compatible'; }
@@ -602,7 +631,16 @@ createApp({
       await loadSuites();
     }
     async function loadTraces(){ traces.value = await api('/api/v1/traces'); }
-    function selectTrace(t){ stopPlay(); selectedTrace.value=t; currentStep.value=-1; }
+    function selectTrace(t){ stopPlay(); selectedTrace.value=t; currentStep.value=-1; replayResult.value=null; }
+    async function verifyReplay(){
+      if(!selectedTrace.value || replaying.value) return;
+      replaying.value=true; replayResult.value=null;
+      try{
+        replayResult.value = await api('/api/v1/replay',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({run_id:selectedTrace.value.run_id})});
+      }catch(e){ alert('重放失败：'+e.message); }
+      finally{ replaying.value=false; }
+    }
     function startPlay(){
       if(!selectedTrace.value) return;
       const n=selectedTrace.value.steps.length;
@@ -683,16 +721,16 @@ createApp({
     });
     onUnmounted(()=>{ stopPlay(); window.removeEventListener('resize',handleResize); });
 
-    return { nav, view, current, go, d, configs, suites, models, report, cmpResult, gateResult, selfEval,
+    return { nav, view, current, go, d, configs, suites, models, report, cmpResult, gateResult, costSummary, selfEval,
       failureDetail, versionChart, failChart, compareChart, cfgForm, modelForm, suiteForm, evalForm, cmp, gateForm,
-      traces, traceFilter, selectedTrace, currentStep, playing, filteredTraces, playProgress,
+      traces, traceFilter, selectedTrace, currentStep, playing, replaying, replayResult, filteredTraces, playProgress,
       editingConfig, editingSuite, pct, money, failLabel, checkLabel, verdictLabel,
       kindLabel, kindClass, statusClass, traceStatusClass, dotClass,
       loadConfigs, loadModels, loadSuites, loadSelfEval, loadTraces,
       saveConfig, saveSuite, runEval, runCompare, runGate,
       resetConfigForm, editConfig, deleteConfig, saveModel, resetModelForm, deleteModel,
       resetSuiteForm, editSuite, deleteSuite,
-      selectTrace, startPlay, stopPlay, resetPlay };
+      selectTrace, startPlay, stopPlay, resetPlay, verifyReplay };
   }
 }).mount('#app');
 </script>

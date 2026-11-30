@@ -18,8 +18,6 @@ def run_case(harness: Harness, agent_config: AgentConfig, test_case: TestCase,
              planner: Callable, trace_sink: Callable | None = None,
              judge: LLMJudge | None = None) -> CaseResult:
     trace = harness.run(test_case.query, agent_config, test_case, planner)
-    if trace_sink is not None:
-        trace_sink(trace)
     assertions = evaluate_assertions(trace, test_case)
     passed = all_passed(assertions)
 
@@ -36,6 +34,17 @@ def run_case(harness: Harness, agent_config: AgentConfig, test_case: TestCase,
     if failure != FailureType.NONE:
         passed = False
         reason = reason or judge_note
+
+    # 把评测结论写回轨迹：失败归因与断言结果属于轨迹的一部分，必须随轨迹持久化，
+    # 否则轨迹回放页看到的将永远是"全成功"，与评测报告的失败分布自相矛盾。
+    trace.failure = failure
+    trace.failure_reason = reason
+    trace.assertions = {k: bool(v) for k, v in assertions.items()}
+    if not passed and trace.status == "SUCCESS":
+        trace.status = "FAILED"
+    if trace_sink is not None:
+        trace_sink(trace)
+
     return CaseResult(task_id=test_case.task_id, passed=passed, assertions=assertions,
                       failure=failure, failure_reason=reason,
                       latency_ms=trace.total_latency_ms, tool_calls=trace.tool_call_count,

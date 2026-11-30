@@ -28,21 +28,38 @@ from .models import (AgentConfig, StepStatus, TestCase, TokenUsage, Trace,
 
 
 class MockLayer:
-    """按工具名注入预设响应 / 异常 / 超时，构造可复现的执行环境。"""
+    """按工具名注入预设响应 / 异常 / 超时，构造可复现的执行环境。
 
-    def __init__(self, mocks: dict[str, dict[str, Any]]):
+    ``mocks`` 的值既可以是单个 spec（``{"result": ...}``），也可以是 spec 列表：
+    列表按同名工具的调用顺序逐个消费，超出部分回退到真实执行。列表形式用于
+    轨迹重放——同一工具在一次轨迹中可能被调用多次且每次响应不同。
+    """
+
+    def __init__(self, mocks: dict[str, dict[str, Any] | list[dict[str, Any]]]):
         self.mocks = mocks
+        self._cursors: dict[str, int] = {}
+
+    @staticmethod
+    def _apply(spec: dict[str, Any], tool_name: str, fn: Callable, args: dict) -> Any:
+        if spec.get("timeout"):
+            raise TimeoutError(f"{tool_name} timed out")
+        if "error" in spec:
+            raise RuntimeError(spec["error"])
+        if "result" in spec:
+            return spec["result"]
+        return fn(**args)
 
     def execute(self, tool_name: str, fn: Callable, args: dict) -> Any:
-        if tool_name in self.mocks:
-            spec = self.mocks[tool_name]
-            if spec.get("timeout"):
-                raise TimeoutError(f"{tool_name} timed out")
-            if "error" in spec:
-                raise RuntimeError(spec["error"])
-            if "result" in spec:
-                return spec["result"]
-        return fn(**args)
+        if tool_name not in self.mocks:
+            return fn(**args)
+        spec = self.mocks[tool_name]
+        if isinstance(spec, list):
+            idx = self._cursors.get(tool_name, 0)
+            self._cursors[tool_name] = idx + 1
+            if idx >= len(spec):
+                return fn(**args)
+            return self._apply(spec[idx], tool_name, fn, args)
+        return self._apply(spec, tool_name, fn, args)
 
 
 def _empty_usage() -> dict:

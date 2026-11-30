@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import json
+import os
 from enum import Enum
 from typing import Any, Literal
 
@@ -125,7 +127,8 @@ class TestCase(BaseModel):
     # 期望的失败类型（离线归因验证用；SUCCESS 任务用 none）。
     expected_failure: FailureType = FailureType.NONE
     # 工具 Mock / 故障注入：{tool_name: {"result": ...} 或 {"error": ...} 或 {"timeout": true}}
-    tool_mocks: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    # 也接受 spec 列表，按同名工具调用顺序逐个消费（用于执行轨迹重放）。
+    tool_mocks: dict[str, dict[str, Any] | list[dict[str, Any]]] = Field(default_factory=dict)
 
 
 class TestSuite(BaseModel):
@@ -174,8 +177,10 @@ class Thresholds(BaseModel):
     max_cost_per_run: float = Field(default=1.0, ge=0)
 
 
-# 模型定价：元 / 每百万 token（prompt, completion）。用于成本统计的确定性基线。
-PRICING: dict[str, tuple[float, float]] = {
+# 模型定价：元 / 每百万 token（prompt, completion）。默认值作为确定性基线，
+# 可用 ``AGENTLAB_PRICING_JSON`` 覆盖为真实账单价格，例如：
+#   AGENTLAB_PRICING_JSON='{"gpt-4o":[18.0,54.0],"default":[1.0,3.0]}'
+_DEFAULT_PRICING: dict[str, tuple[float, float]] = {
     "deepseek-chat": (2.0, 8.0),
     "deepseek-flash": (0.3, 1.2),
     "gpt-4o": (18.0, 54.0),
@@ -184,7 +189,29 @@ PRICING: dict[str, tuple[float, float]] = {
 }
 
 
-def model_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    key = model if model in PRICING else "default"
-    p, c = PRICING[key]
+def active_pricing() -> dict[str, tuple[float, float]]:
+    """返回当前生效的定价表：默认基线 + 环境变量覆盖（启动时读取）。"""
+    pricing = dict(_DEFAULT_PRICING)
+    raw = os.environ.get("AGENTLAB_PRICING_JSON", "")
+    if raw:
+        try:
+            override = json.loads(raw)
+            if isinstance(override, dict):
+                for name, pair in override.items():
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                        pricing[str(name)] = (float(pair[0]), float(pair[1]))
+        except (ValueError, TypeError):
+            pass  # 非法配置忽略，回退到默认基线，不阻塞评测。
+    return pricing
+
+
+# 兼容旧代码里直接引用 ``PRICING`` 的地方（导入时快照）。
+PRICING = active_pricing()
+
+
+def model_cost(model: str, prompt_tokens: int, completion_tokens: int,
+               pricing: dict[str, tuple[float, float]] | None = None) -> float:
+    table = pricing if pricing is not None else active_pricing()
+    key = model if model in table else "default"
+    p, c = table[key]
     return round(prompt_tokens / 1e6 * p + completion_tokens / 1e6 * c, 6)
